@@ -2,6 +2,8 @@
 
 A one-line status chip for [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents), for people who find the agents widget too loud.
 
+![pi-subagents-status in each state](docs/screenshot.png)
+
 ```
 ◐ 5 agents +1 queued · 236 tools · 786k
 ◑ workflow ▮▮▯▯▯▯ 3/9 · 40 tools · 52k
