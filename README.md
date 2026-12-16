@@ -1,0 +1,24 @@
+# pi-subagents-status
+
+A one-line status chip for [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents), for people who find the agents widget too loud.
+
+```
+◐ 5 agents +1 queued · workflow 3/9 · 236 tools · 786k
+✓ 5 done                                     ← for a few seconds once everything settles
+```
+
+- Counts top-level agents (running, queued) and running workflows. Nested agents roll up into their parent, and workflow agents into their workflow, so nothing is counted twice.
+- It only calls `ctx.ui.setStatus`, so it shows up in any footer that renders extension statuses: pi's own, or [pi-quota-footer](https://github.com/ultr4nerd/pi-quota-footer).
+- It reads pi-subagents' state over the `pi.events` RPC bus (`subagents:rpc:list`, `subagents:rpc:workflow_list`) instead of piecing it together from events. That keeps it right after `/reload`, for resumed agents, and for agents that started before it loaded. If pi-subagents isn't installed, it does nothing.
+
+## Install
+
+```bash
+pi install npm:pi-subagents-status
+```
+
+Pairs well with turning off pi-subagents' own widget (`/agents → Settings → Widget → off`, or `"widgetMode": "off"` in `~/.pi/agent/subagents.json`). FleetView (`↓` at an empty prompt) and `/agents → Running agents` still work for drilling in.
+
+## License
+
+MIT

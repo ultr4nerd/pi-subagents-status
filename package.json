@@ -1,0 +1,50 @@
+{
+  "name": "pi-subagents-status",
+  "version": "0.1.0",
+  "description": "A one-line status chip for @tintinweb/pi-subagents: running agents, workflows, tool calls and tokens, in whatever footer you use.",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "subagents",
+    "status",
+    "footer",
+    "tui"
+  ],
+  "author": "ultr4nerd",
+  "license": "MIT",
+  "homepage": "https://github.com/ultr4nerd/pi-subagents-status#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ultr4nerd/pi-subagents-status.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ultr4nerd/pi-subagents-status/issues"
+  },
+  "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
