@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import subagentsStatus, { STATUS_KEY, type AgentInfo } from "../src/index.ts";
+import subagentsStatus, { STATUS_KEY, paint, settledSegments, type AgentInfo } from "../src/index.ts";
+import { initTheme, theme } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 
 /** A fake pi plus a fake pi-subagents that answers `rpc:list` asynchronously, like the real one. */
 function setup() {
@@ -74,4 +75,12 @@ test("no pi-subagents installed: stays silent", async (t) => {
   t.mock.timers.tick(1000);
   for (let i = 0; i < 8; i++) await Promise.resolve();
   assert.deepEqual(statuses, []);
+});
+
+test("paint uses theme tokens", () => {
+  initTheme("dark");
+  const out = paint(settledSegments({ done: 4, failed: 1 }), theme)!;
+  assert.match(out, /\x1b\[/);
+  assert.equal(out.replace(/\x1b\[[0-9;]*m/g, ""), "✗ 1 failed · 4 done");
+  assert.equal(out, theme.fg("warning", "✗ ") + theme.fg("warning", "1 failed") + theme.fg("borderMuted", " · ") + theme.fg("text", "4") + theme.fg("muted", " done"));
 });

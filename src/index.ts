@@ -9,8 +9,11 @@
  * (`subagents:rpc:list` / `workflow_list`) rather than tracking events, so it
  * stays correct across `/reload`, resumed agents and agents started before it loaded.
  */
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { formatActive, formatSettled, isActive, snapshot, type AgentInfo, type Tally, type WorkflowInfo } from "./summary.ts";
+import type { ExtensionAPI, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
+import {
+  activeSegments, isActive, settledSegments, snapshot,
+  type AgentInfo, type Role, type Segment, type Tally, type WorkflowInfo,
+} from "./summary.ts";
 
 export * from "./summary.ts";
 
@@ -29,6 +32,24 @@ const ROSTER_EVENTS = [
   "subagents:workflow_started",
   "subagents:workflow_settled",
 ] as const;
+
+/** Theme tokens per role, matching pi-tool-ledger's turn summary and pi-quota-footer. */
+export const ROLE_COLORS: Record<Role, Parameters<Theme["fg"]>[0]> = {
+  spinner: "accent",
+  num: "text",
+  label: "muted",
+  sep: "borderMuted",
+  barOn: "accent",
+  barOff: "dim",
+  ok: "success",
+  warn: "warning",
+};
+
+/** Style segments with the active theme; plain text when there is no theme. */
+export function paint(segs: Segment[] | undefined, theme: Theme | undefined): string | undefined {
+  if (!segs) return undefined;
+  return segs.map((s) => (theme ? theme.fg(ROLE_COLORS[s.role], s.text) : s.text)).join("");
+}
 
 let seq = 0;
 
@@ -51,7 +72,7 @@ export function rpc<T>(events: ExtensionAPI["events"], channel: string, timeoutM
 }
 
 export default function subagentsStatus(pi: ExtensionAPI): void {
-  let ui: Pick<ExtensionUIContext, "setStatus"> | undefined;
+  let ui: Pick<ExtensionUIContext, "setStatus"> & { theme?: Theme } | undefined;
   let shown: string | undefined;
   let frame = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -93,13 +114,13 @@ export default function subagentsStatus(pi: ExtensionAPI): void {
       if (isActive(snap)) {
         clearSettled();
         wasActive = true;
-        show(formatActive(snap, frame));
+        show(paint(activeSegments(snap, frame), ui.theme));
         if (!timer) timer = setInterval(() => { frame++; void refresh(); }, TICK_MS);
       } else {
         stopTicking();
         if (wasActive) {
           wasActive = false;
-          const settled = formatSettled(tally);
+          const settled = paint(settledSegments(tally), ui.theme);
           tally = { done: 0, failed: 0 };
           show(settled);
           if (settled) {

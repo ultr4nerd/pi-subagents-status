@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compactNumber, formatActive, formatSettled, isActive, snapshot, type AgentInfo } from "../src/summary.ts";
+import { activeSegments, compactNumber, formatActive, formatSettled, isActive, snapshot, type AgentInfo } from "../src/summary.ts";
 
 const agent = (over: Partial<AgentInfo>): AgentInfo => ({ id: Math.random().toString(36), status: "running", ...over });
 
@@ -32,7 +32,7 @@ test("active line", () => {
 });
 
 test("workflows", () => {
-  assert.equal(formatActive(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9, totalToolCalls: 40, totalTokens: 52_000 }])), "◐ workflow 3/9 · 40 tools · 52k");
+  assert.equal(formatActive(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9, totalToolCalls: 40, totalTokens: 52_000 }])), "◐ workflow ▮▮▮▮▮▮ 3/9 · 40 tools · 52k");
   assert.equal(
     formatActive(snapshot([agent({})], [{ id: "a", status: "running" }, { id: "b", status: "paused" }])),
     "◐ 1 agent · 2 workflows",
@@ -51,4 +51,12 @@ test("settled line", () => {
   assert.equal(formatSettled({ done: 5, failed: 0 }), "✓ 5 done");
   assert.equal(formatSettled({ done: 4, failed: 1 }), "✗ 1 failed · 4 done");
   assert.equal(formatSettled({ done: 0, failed: 2 }), "✗ 2 failed");
+});
+
+test("workflow bar: filled cells are a separate role from empty ones", () => {
+  const segs = activeSegments(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9 }]))!;
+  assert.deepEqual(segs.filter((s) => s.role === "barOn" || s.role === "barOff"), [
+    { text: "▮▮", role: "barOn" },
+    { text: "▮▮▮▮", role: "barOff" },
+  ]);
 });

@@ -73,29 +73,66 @@ export function compactNumber(n: number): string {
   return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)}M`;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/**
+ * A styled piece of the line. Roles map onto pi theme tokens the way pi-tool-ledger
+ * and pi-quota-footer use them: numbers in `text`, words in `muted`, separators in
+ * `borderMuted`, the spinner in `accent`, outcomes in `success` / `warning`.
+ */
+export type Role = "spinner" | "num" | "label" | "sep" | "barOn" | "barOff" | "ok" | "warn";
+export interface Segment {
+  text: string;
+  role: Role;
+}
 
-/** `◐ 5 agents +2 queued · 1 workflow 3/9 · 236 tools · 786k`, or `undefined` when idle. */
-export function formatActive(s: Snapshot, frame = 0): string | undefined {
+export const BAR_CELLS = 6;
+const CELL = "▮";
+
+const SEP: Segment = { text: " · ", role: "sep" };
+const num = (n: number | string): Segment => ({ text: String(n), role: "num" });
+const label = (text: string): Segment => ({ text, role: "label" });
+const word = (n: number, w: string) => (n === 1 ? w : `${w}s`);
+
+function join(groups: Segment[][]): Segment[] {
+  return groups.flatMap((g, i) => (i === 0 ? g : [SEP, ...g]));
+}
+
+function bar(done: number, total: number): Segment[] {
+  const on = total > 0 ? Math.min(BAR_CELLS, Math.round((done / total) * BAR_CELLS)) : 0;
+  const segs: Segment[] = [];
+  if (on > 0) segs.push({ text: CELL.repeat(on), role: "barOn" });
+  if (on < BAR_CELLS) segs.push({ text: CELL.repeat(BAR_CELLS - on), role: "barOff" });
+  return segs;
+}
+
+/** `◐ 5 agents +1 queued · workflow ▮▮▯▯▯▯ 3/9 · 236 tools · 786k`, or `undefined` when idle. */
+export function activeSegments(s: Snapshot, frame = 0): Segment[] | undefined {
   if (!isActive(s)) return undefined;
-  const head: string[] = [];
-  if (s.running > 0) head.push(plural(s.running, "agent"));
-  if (s.queued > 0) head.push(s.running > 0 ? `+${s.queued} queued` : `${s.queued} queued`);
-  const parts = head.length ? [head.join(" ")] : [];
+  const groups: Segment[][] = [];
+  const head: Segment[] = [];
+  if (s.running > 0) head.push(num(s.running), label(` ${word(s.running, "agent")}`));
+  if (s.queued > 0) head.push(...(s.running > 0 ? [label(" +"), num(s.queued), label(" queued")] : [num(s.queued), label(" queued")]));
+  if (head.length) groups.push(head);
   if (s.workflows.length === 1) {
     const w = s.workflows[0]!;
-    parts.push(w.total > 0 ? `workflow ${w.done}/${w.total}` : "1 workflow");
+    groups.push(w.total > 0 ? [label("workflow "), ...bar(w.done, w.total), num(` ${w.done}/${w.total}`)] : [num(1), label(" workflow")]);
   } else if (s.workflows.length > 1) {
-    parts.push(plural(s.workflows.length, "workflow"));
+    groups.push([num(s.workflows.length), label(" workflows")]);
   }
-  if (s.tools > 0) parts.push(plural(s.tools, "tool"));
-  if (s.tokens > 0) parts.push(compactNumber(s.tokens));
-  return `${SPINNER[frame % SPINNER.length]} ${parts.join(" · ")}`;
+  if (s.tools > 0) groups.push([num(s.tools), label(` ${word(s.tools, "tool")}`)]);
+  if (s.tokens > 0) groups.push([num(compactNumber(s.tokens))]);
+  return [{ text: `${SPINNER[frame % SPINNER.length]} `, role: "spinner" }, ...join(groups)];
 }
 
 /** The brief line shown once everything has settled: `✓ 5 done` or `✗ 1 failed · 4 done`. */
-export function formatSettled(t: Tally): string | undefined {
+export function settledSegments(t: Tally): Segment[] | undefined {
   if (t.done + t.failed === 0) return undefined;
-  if (t.failed === 0) return `✓ ${t.done} done`;
-  return t.done > 0 ? `✗ ${t.failed} failed · ${t.done} done` : `✗ ${t.failed} failed`;
+  if (t.failed === 0) return [{ text: "✓ ", role: "ok" }, num(t.done), label(" done")];
+  const failed: Segment[] = [{ text: "✗ ", role: "warn" }, { text: `${t.failed} failed`, role: "warn" }];
+  return t.done > 0 ? join([failed, [num(t.done), label(" done")]]) : failed;
 }
+
+export const plainText = (segs: Segment[] | undefined) => segs?.map((s) => s.text).join("");
+
+/** Unstyled forms, handy for tests and logs. */
+export const formatActive = (s: Snapshot, frame = 0) => plainText(activeSegments(s, frame));
+export const formatSettled = (t: Tally) => plainText(settledSegments(t));
