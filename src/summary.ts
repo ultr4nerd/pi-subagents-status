@@ -18,9 +18,17 @@ export interface WorkflowInfo {
   id: string;
   status: string;
   doneCount?: number;
+  failedCount?: number;
   agentCount?: number;
   totalToolCalls?: number;
   totalTokens?: number;
+}
+
+export interface WorkflowProgress {
+  /** Agents that have settled, successfully or not. */
+  settled: number;
+  total: number;
+  paused: boolean;
 }
 
 export interface Snapshot {
@@ -28,17 +36,41 @@ export interface Snapshot {
   queued: number;
   tools: number;
   tokens: number;
-  workflows: { done: number; total: number }[];
+  workflows: WorkflowProgress[];
 }
 
+/** How a batch ended. A stop is something the user did, so it is not a failure. */
 export interface Tally {
   done: number;
   failed: number;
+  stopped: number;
+}
+
+export type Outcome = keyof Tally;
+
+export const emptyTally = (): Tally => ({ done: 0, failed: 0, stopped: 0 });
+
+/**
+ * pi-subagents emits `subagents:failed` for `error`, `stopped` and `aborted`, and
+ * `subagents:completed` for `completed` and `steered` (wrapped up at the turn limit).
+ */
+export function agentOutcome(status: string | undefined): Outcome {
+  if (status === "error") return "failed";
+  if (status === "stopped" || status === "aborted") return "stopped";
+  return "done";
+}
+
+/** A settled workflow run: `completed`, `failed` or `killed`. */
+export function workflowOutcome(status: string | undefined): Outcome {
+  if (status === "failed") return "failed";
+  if (status === "killed") return "stopped";
+  return "done";
 }
 
 export const SPINNER = ["◐", "◓", "◑", "◒"] as const;
 
-const isTopLevel = (a: AgentInfo) => a.parentAgentId === undefined && a.workflowId === undefined;
+export const isTopLevel = (a: { parentAgentId?: string; workflowId?: string }) =>
+  a.parentAgentId === undefined && a.workflowId === undefined;
 
 /**
  * Only top-level agents count: a nested agent's spend already rolls up into its
@@ -57,7 +89,11 @@ export function snapshot(agents: AgentInfo[], workflows: WorkflowInfo[] = []): S
   for (const w of workflows) {
     if (w.status !== "running" && w.status !== "paused") continue;
     // A workflow's agents are not in the agent list above, so their work is added here.
-    s.workflows.push({ done: w.doneCount ?? 0, total: w.agentCount ?? 0 });
+    s.workflows.push({
+      settled: (w.doneCount ?? 0) + (w.failedCount ?? 0),
+      total: w.agentCount ?? 0,
+      paused: w.status === "paused",
+    });
     s.tools += w.totalToolCalls ?? 0;
     s.tokens += w.totalTokens ?? 0;
   }
@@ -65,6 +101,9 @@ export function snapshot(agents: AgentInfo[], workflows: WorkflowInfo[] = []): S
 }
 
 export const isActive = (s: Snapshot) => s.running + s.queued + s.workflows.length > 0;
+
+/** Only paused workflows left: nothing is moving, so the spinner should not turn. */
+export const isIdlePaused = (s: Snapshot) => s.running + s.queued === 0 && s.workflows.length > 0 && s.workflows.every((w) => w.paused);
 
 /** `999` → `999`, `12_345` → `12k`, `786_300` → `786k`, `1_234_567` → `1.2M`. */
 export function compactNumber(n: number): string {
@@ -85,7 +124,10 @@ export interface Segment {
 }
 
 export const BAR_CELLS = 6;
+/** Same cell as pi-quota-footer's bars: filled and empty differ by color. */
 const CELL = "▮";
+/** Empty cell when there is no color to tell them apart (plain text). */
+const PLAIN_EMPTY_CELL = "▯";
 
 const SEP: Segment = { text: " · ", role: "sep" };
 const num = (n: number | string): Segment => ({ text: String(n), role: "num" });
@@ -96,8 +138,8 @@ function join(groups: Segment[][]): Segment[] {
   return groups.flatMap((g, i) => (i === 0 ? g : [SEP, ...g]));
 }
 
-function bar(done: number, total: number): Segment[] {
-  const on = total > 0 ? Math.min(BAR_CELLS, Math.round((done / total) * BAR_CELLS)) : 0;
+function bar(settled: number, total: number): Segment[] {
+  const on = total > 0 ? Math.min(BAR_CELLS, Math.round((settled / total) * BAR_CELLS)) : 0;
   const segs: Segment[] = [];
   if (on > 0) segs.push({ text: CELL.repeat(on), role: "barOn" });
   if (on < BAR_CELLS) segs.push({ text: CELL.repeat(BAR_CELLS - on), role: "barOff" });
@@ -114,24 +156,32 @@ export function activeSegments(s: Snapshot, frame = 0): Segment[] | undefined {
   if (head.length) groups.push(head);
   if (s.workflows.length === 1) {
     const w = s.workflows[0]!;
-    groups.push(w.total > 0 ? [label("workflow "), ...bar(w.done, w.total), num(` ${w.done}/${w.total}`)] : [num(1), label(" workflow")]);
+    const g = w.total > 0 ? [label("workflow "), ...bar(w.settled, w.total), num(` ${w.settled}/${w.total}`)] : [num(1), label(" workflow")];
+    if (w.paused) g.push(label(" paused"));
+    groups.push(g);
   } else if (s.workflows.length > 1) {
-    groups.push([num(s.workflows.length), label(" workflows")]);
+    const paused = s.workflows.filter((w) => w.paused).length;
+    groups.push([num(s.workflows.length), label(" workflows"), ...(paused ? [label(" ("), num(paused), label(" paused)")] : [])]);
   }
   if (s.tools > 0) groups.push([num(s.tools), label(` ${word(s.tools, "tool")}`)]);
   if (s.tokens > 0) groups.push([num(compactNumber(s.tokens))]);
-  return [{ text: `${SPINNER[frame % SPINNER.length]} `, role: "spinner" }, ...join(groups)];
+  const icon = isIdlePaused(s) ? "⏸" : SPINNER[frame % SPINNER.length];
+  return [{ text: `${icon} `, role: "spinner" }, ...join(groups)];
 }
 
-/** The brief line shown once everything has settled: `✓ 5 done` or `✗ 1 failed · 4 done`. */
+/** Shown once everything has settled: `✓ 5 done`, `✓ 4 done · 1 stopped`, `✗ 1 failed · 4 done`. */
 export function settledSegments(t: Tally): Segment[] | undefined {
-  if (t.done + t.failed === 0) return undefined;
-  if (t.failed === 0) return [{ text: "✓ ", role: "ok" }, num(t.done), label(" done")];
-  const failed: Segment[] = [{ text: "✗ ", role: "warn" }, { text: `${t.failed} failed`, role: "warn" }];
-  return t.done > 0 ? join([failed, [num(t.done), label(" done")]]) : failed;
+  if (t.done + t.failed + t.stopped === 0) return undefined;
+  const groups: Segment[][] = [];
+  if (t.failed) groups.push([{ text: `${t.failed} failed`, role: "warn" }]);
+  if (t.done) groups.push([num(t.done), label(" done")]);
+  if (t.stopped) groups.push([num(t.stopped), label(" stopped")]);
+  const icon: Segment = t.failed ? { text: "✗ ", role: "warn" } : t.done ? { text: "✓ ", role: "ok" } : { text: "■ ", role: "label" };
+  return [icon, ...join(groups)];
 }
 
-export const plainText = (segs: Segment[] | undefined) => segs?.map((s) => s.text).join("");
+export const plainText = (segs: Segment[] | undefined) =>
+  segs?.map((s) => (s.role === "barOff" ? PLAIN_EMPTY_CELL.repeat(s.text.length) : s.text)).join("");
 
 /** Unstyled forms, handy for tests and logs. */
 export const formatActive = (s: Snapshot, frame = 0) => plainText(activeSegments(s, frame));

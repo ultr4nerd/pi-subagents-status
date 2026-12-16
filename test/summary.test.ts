@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeSegments, compactNumber, formatActive, formatSettled, isActive, snapshot, type AgentInfo } from "../src/summary.ts";
+import {
+  activeSegments, agentOutcome, compactNumber, formatActive, formatSettled, isActive, snapshot, workflowOutcome,
+  type AgentInfo, type Tally,
+} from "../src/summary.ts";
 
 const agent = (over: Partial<AgentInfo>): AgentInfo => ({ id: Math.random().toString(36), status: "running", ...over });
+const tally = (t: Partial<Tally>): Tally => ({ done: 0, failed: 0, stopped: 0, ...t });
 
 test("counts only top-level running/queued agents", () => {
   const s = snapshot([
@@ -31,12 +35,26 @@ test("active line", () => {
   assert.equal(formatActive(snapshot([agent({ status: "queued" })])), "◐ 1 queued");
 });
 
-test("workflows", () => {
-  assert.equal(formatActive(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9, totalToolCalls: 40, totalTokens: 52_000 }])), "◐ workflow ▮▮▮▮▮▮ 3/9 · 40 tools · 52k");
+test("workflows: progress counts failed agents too, and adds the run's work", () => {
+  const wf = { id: "a", status: "running", doneCount: 2, failedCount: 1, agentCount: 9, totalToolCalls: 40, totalTokens: 52_000 };
+  assert.equal(formatActive(snapshot([], [wf])), "◐ workflow ▮▮▯▯▯▯ 3/9 · 40 tools · 52k");
   assert.equal(
     formatActive(snapshot([agent({})], [{ id: "a", status: "running" }, { id: "b", status: "paused" }])),
-    "◐ 1 agent · 2 workflows",
+    "◐ 1 agent · 2 workflows (1 paused)",
   );
+});
+
+test("a paused workflow alone does not spin", () => {
+  const s = snapshot([], [{ id: "a", status: "paused", doneCount: 3, agentCount: 9 }]);
+  assert.equal(formatActive(s, 2), "⏸ workflow ▮▮▯▯▯▯ 3/9 paused");
+});
+
+test("workflow bar: filled and empty cells are separate roles, same glyph as pi-quota-footer", () => {
+  const segs = activeSegments(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9 }]))!;
+  assert.deepEqual(segs.filter((s) => s.role === "barOn" || s.role === "barOff"), [
+    { text: "▮▮", role: "barOn" },
+    { text: "▮▮▮▮", role: "barOff" },
+  ]);
 });
 
 test("compactNumber", () => {
@@ -46,17 +64,22 @@ test("compactNumber", () => {
   assert.equal(compactNumber(12_345_678), "12M");
 });
 
-test("settled line", () => {
-  assert.equal(formatSettled({ done: 0, failed: 0 }), undefined);
-  assert.equal(formatSettled({ done: 5, failed: 0 }), "✓ 5 done");
-  assert.equal(formatSettled({ done: 4, failed: 1 }), "✗ 1 failed · 4 done");
-  assert.equal(formatSettled({ done: 0, failed: 2 }), "✗ 2 failed");
+test("outcomes: a stop is not a failure, a turn-limit wrap-up is done", () => {
+  assert.equal(agentOutcome("completed"), "done");
+  assert.equal(agentOutcome("steered"), "done");
+  assert.equal(agentOutcome("error"), "failed");
+  assert.equal(agentOutcome("stopped"), "stopped");
+  assert.equal(agentOutcome("aborted"), "stopped");
+  assert.equal(workflowOutcome("completed"), "done");
+  assert.equal(workflowOutcome("failed"), "failed");
+  assert.equal(workflowOutcome("killed"), "stopped");
 });
 
-test("workflow bar: filled cells are a separate role from empty ones", () => {
-  const segs = activeSegments(snapshot([], [{ id: "a", status: "running", doneCount: 3, agentCount: 9 }]))!;
-  assert.deepEqual(segs.filter((s) => s.role === "barOn" || s.role === "barOff"), [
-    { text: "▮▮", role: "barOn" },
-    { text: "▮▮▮▮", role: "barOff" },
-  ]);
+test("settled line", () => {
+  assert.equal(formatSettled(tally({})), undefined);
+  assert.equal(formatSettled(tally({ done: 5 })), "✓ 5 done");
+  assert.equal(formatSettled(tally({ done: 4, stopped: 1 })), "✓ 4 done · 1 stopped");
+  assert.equal(formatSettled(tally({ stopped: 2 })), "■ 2 stopped");
+  assert.equal(formatSettled(tally({ done: 4, failed: 1 })), "✗ 1 failed · 4 done");
+  assert.equal(formatSettled(tally({ failed: 2 })), "✗ 2 failed");
 });

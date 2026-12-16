@@ -1,8 +1,8 @@
 /**
  * pi-subagents-status: one compact status chip for @tintinweb/pi-subagents.
  *
- *   ◐ 5 agents +1 queued · workflow 3/9 · 236 tools · 786k
- *   ✓ 5 done                                  (for a few seconds, then gone)
+ *   ◐ 5 agents +1 queued · workflow ▮▮▯▯▯▯ 3/9 · 236 tools · 786k
+ *   ✓ 4 done · 1 stopped                      (for a few seconds, then gone)
  *
  * It only calls `ctx.ui.setStatus`, so any footer that renders extension
  * statuses shows it. It reads pi-subagents over the `pi.events` bus
@@ -11,9 +11,11 @@
  */
 import type { ExtensionAPI, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
-  activeSegments, isActive, settledSegments, snapshot,
-  type AgentInfo, type Role, type Segment, type Tally, type WorkflowInfo,
+  activeSegments, agentOutcome, emptyTally, isActive, plainText, isTopLevel, settledSegments, snapshot, workflowOutcome,
+  type AgentInfo, type Outcome, type Role, type Segment, type Tally, type WorkflowInfo,
 } from "./summary.ts";
+
+type StatusUI = Pick<ExtensionUIContext, "setStatus"> & { theme?: Theme };
 
 export * from "./summary.ts";
 
@@ -48,7 +50,8 @@ export const ROLE_COLORS: Record<Role, Parameters<Theme["fg"]>[0]> = {
 /** Style segments with the active theme; plain text when there is no theme. */
 export function paint(segs: Segment[] | undefined, theme: Theme | undefined): string | undefined {
   if (!segs) return undefined;
-  return segs.map((s) => (theme ? theme.fg(ROLE_COLORS[s.role], s.text) : s.text)).join("");
+  if (!theme) return plainText(segs);
+  return segs.map((s) => theme.fg(ROLE_COLORS[s.role], s.text)).join("");
 }
 
 let seq = 0;
@@ -72,7 +75,9 @@ export function rpc<T>(events: ExtensionAPI["events"], channel: string, timeoutM
 }
 
 export default function subagentsStatus(pi: ExtensionAPI): void {
-  let ui: Pick<ExtensionUIContext, "setStatus"> & { theme?: Theme } | undefined;
+  let ui: StatusUI | undefined;
+  /** Bumped on every session start/shutdown; a refresh from an older generation is dropped. */
+  let gen = 0;
   let shown: string | undefined;
   let frame = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -80,7 +85,12 @@ export default function subagentsStatus(pi: ExtensionAPI): void {
   let inflight = false;
   let again = false;
   let wasActive = false;
-  let tally: Tally = { done: 0, failed: 0 };
+  let tally: Tally = emptyTally();
+  /**
+   * Top-level agents and workflows that belong to the current batch. Only their
+   * outcomes are tallied, so a stray finish event can never leak into a later batch.
+   */
+  const seen = new Set<string>();
 
   const show = (text: string | undefined) => {
     if (text === shown) return;
@@ -98,69 +108,116 @@ export default function subagentsStatus(pi: ExtensionAPI): void {
     settledTimer = undefined;
   };
 
+  const resetBatch = () => {
+    tally = emptyTally();
+    seen.clear();
+    wasActive = false;
+  };
+
+  /** Fire-and-forget refresh that can never surface as an unhandled rejection. */
+  const kick = () => {
+    refresh().catch(() => {});
+  };
+
   async function refresh(): Promise<void> {
     if (!ui) return;
     if (inflight) {
       again = true;
       return;
     }
+    const myGen = gen;
     inflight = true;
     try {
       const [list, wf] = await Promise.all([
         rpc<{ agents: AgentInfo[] }>(pi.events, "subagents:rpc:list"),
         rpc<{ workflows: WorkflowInfo[] }>(pi.events, "subagents:rpc:workflow_list"),
       ]);
-      const snap = snapshot(list?.agents ?? [], wf?.workflows ?? []);
+      // The session ended or was replaced while we waited: this answer is not ours to show.
+      if (myGen !== gen || !ui) return;
+      const agents = list?.agents ?? [];
+      const workflows = wf?.workflows ?? [];
+      const snap = snapshot(agents, workflows);
       if (isActive(snap)) {
+        for (const a of agents) if (isTopLevel(a) && (a.status === "running" || a.status === "queued")) seen.add(a.id);
+        for (const w of workflows) if (w.status === "running" || w.status === "paused") seen.add(w.id);
         clearSettled();
         wasActive = true;
         show(paint(activeSegments(snap, frame), ui.theme));
-        if (!timer) timer = setInterval(() => { frame++; void refresh(); }, TICK_MS);
-      } else {
-        stopTicking();
-        if (wasActive) {
-          wasActive = false;
-          const settled = paint(settledSegments(tally), ui.theme);
-          tally = { done: 0, failed: 0 };
-          show(settled);
-          if (settled) {
-            clearSettled();
-            settledTimer = setTimeout(() => { settledTimer = undefined; show(undefined); }, SETTLED_MS);
-          }
-        } else if (!settledTimer) {
-          show(undefined);
-        }
+        if (!timer) timer = setInterval(() => { frame++; kick(); }, TICK_MS);
+        return;
+      }
+      stopTicking();
+      const settled = wasActive || tally.done + tally.failed + tally.stopped > 0 ? paint(settledSegments(tally), ui.theme) : undefined;
+      if (settled) {
+        // Only a batch that ended is reset. Otherwise `seen` keeps ids from start
+        // events whose agent has not shown up in a poll yet (or already finished).
+        resetBatch();
+        show(settled);
+        clearSettled();
+        settledTimer = setTimeout(() => { settledTimer = undefined; show(undefined); }, SETTLED_MS);
+      } else if (!settledTimer) {
+        show(undefined);
       }
     } finally {
-      inflight = false;
-      if (again) {
-        again = false;
-        void refresh();
+      if (myGen === gen) {
+        inflight = false;
+        if (again) {
+          again = false;
+          kick();
+        }
       }
     }
   }
 
-  const countFinished = (kind: keyof Tally) => (data: unknown) => {
-    const a = data as AgentInfo | undefined;
-    if (a && a.parentAgentId === undefined && a.workflowId === undefined) tally[kind]++;
+  const record = (id: string | undefined, outcome: Outcome) => {
+    if (id === undefined || !seen.delete(id)) return;
+    tally[outcome]++;
   };
-  pi.events.on("subagents:completed", countFinished("done"));
-  pi.events.on("subagents:failed", countFinished("failed"));
-  for (const ch of ROSTER_EVENTS) pi.events.on(ch, () => void refresh());
+
+  pi.events.on("subagents:created", (data) => {
+    const a = data as AgentInfo | undefined;
+    if (a?.id && isTopLevel(a)) seen.add(a.id);
+  });
+  pi.events.on("subagents:started", (data) => {
+    const a = data as AgentInfo | undefined;
+    if (a?.id && isTopLevel(a)) seen.add(a.id);
+  });
+  pi.events.on("subagents:workflow_started", (data) => {
+    const w = data as WorkflowInfo | undefined;
+    if (w?.id) seen.add(w.id);
+  });
+  for (const ch of ["subagents:completed", "subagents:failed"]) {
+    pi.events.on(ch, (data) => {
+      const a = data as AgentInfo | undefined;
+      if (a && isTopLevel(a)) record(a.id, agentOutcome(a.status));
+    });
+  }
+  pi.events.on("subagents:workflow_settled", (data) => {
+    const w = data as WorkflowInfo | undefined;
+    record(w?.id, workflowOutcome(w?.status));
+  });
+  // Registered after the tally listeners above, so a refresh always sees the updated tally.
+  for (const ch of ROSTER_EVENTS) pi.events.on(ch, kick);
+
+  const endSession = () => {
+    gen++;
+    stopTicking();
+    clearSettled();
+    resetBatch();
+    inflight = false;
+    again = false;
+    if (shown !== undefined) ui?.setStatus(STATUS_KEY, undefined);
+    shown = undefined;
+  };
 
   pi.on("session_start", async (_event, ctx) => {
+    endSession();
     ui = ctx.hasUI ? ctx.ui : undefined;
-    shown = undefined;
-    tally = { done: 0, failed: 0 };
-    wasActive = false;
-    void refresh();
+    kick();
   });
 
   pi.on("session_shutdown", async () => {
-    stopTicking();
-    clearSettled();
-    ui?.setStatus(STATUS_KEY, undefined);
+    endSession();
     ui = undefined;
-    shown = undefined;
   });
 }
