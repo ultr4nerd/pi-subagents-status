@@ -54,6 +54,9 @@ export function paint(segs: Segment[] | undefined, theme: Theme | undefined): st
   return segs.map((s) => theme.fg(ROLE_COLORS[s.role], s.text)).join("");
 }
 
+const isFinal = (status: string | undefined) =>
+  status !== undefined && status !== "running" && status !== "queued" && status !== "paused";
+
 let seq = 0;
 
 /** One request/reply round trip on pi-subagents' RPC bus; `undefined` if nobody answers. */
@@ -136,6 +139,11 @@ export default function subagentsStatus(pi: ExtensionAPI): void {
       if (myGen !== gen || !ui) return;
       const agents = list?.agents ?? [];
       const workflows = wf?.workflows ?? [];
+      // Settle from the poll too: pi-subagents marks an agent stopped before its
+      // finish event fires (and never fires one for a stopped queued agent).
+      // `record` drops the id, so the late event cannot count it twice.
+      for (const a of agents) if (isTopLevel(a) && isFinal(a.status)) record(a.id, agentOutcome(a.status));
+      for (const w of workflows) if (isFinal(w.status)) record(w.id, workflowOutcome(w.status));
       const snap = snapshot(agents, workflows);
       if (isActive(snap)) {
         for (const a of agents) if (isTopLevel(a) && (a.status === "running" || a.status === "queued")) seen.add(a.id);
@@ -148,10 +156,12 @@ export default function subagentsStatus(pi: ExtensionAPI): void {
       }
       stopTicking();
       const settled = wasActive || tally.done + tally.failed + tally.stopped > 0 ? paint(settledSegments(tally), ui.theme) : undefined;
-      if (settled) {
+      if (settled || wasActive) {
         // Only a batch that ended is reset. Otherwise `seen` keeps ids from start
         // events whose agent has not shown up in a poll yet (or already finished).
         resetBatch();
+      }
+      if (settled) {
         show(settled);
         clearSettled();
         settledTimer = setTimeout(() => { settledTimer = undefined; show(undefined); }, SETTLED_MS);

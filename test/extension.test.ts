@@ -118,6 +118,37 @@ test("an agent that finishes before any poll still gets a settled line", async (
   assert.equal(h.last(), "✓ 1 done");
 });
 
+test("a stop the poll sees before the finish event still counts, once", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const h = setup();
+  await h.fire("session_start");
+  h.state.agents = [{ id: "a", status: "running" }, { id: "b", status: "running" }];
+  await h.emit("subagents:started", { id: "a" });
+  await h.emit("subagents:started", { id: "b" });
+  h.state.agents = [{ id: "a", status: "completed" }, { id: "b", status: "running" }];
+  await h.emit("subagents:completed", { id: "a", status: "completed" });
+  // The user stops b: its status flips now, the finish event comes later.
+  h.state.agents = [{ id: "a", status: "completed" }, { id: "b", status: "stopped" }];
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(h.last(), "✓ 1 done · 1 stopped");
+  await h.emit("subagents:failed", { id: "b", status: "stopped" });
+  assert.equal(h.last(), "✓ 1 done · 1 stopped");
+});
+
+test("stopping a queued agent (no finish event) still shows it", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const h = setup();
+  await h.fire("session_start");
+  h.state.agents = [{ id: "q", status: "queued" }];
+  await h.emit("subagents:created", { id: "q", status: "queued" });
+  assert.equal(h.last(), "◐ 1 queued");
+  h.state.agents = [{ id: "q", status: "stopped" }];
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(h.last(), "■ 1 stopped");
+});
+
 test("workflows are tallied when they settle; their own agents are not", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const h = setup();
